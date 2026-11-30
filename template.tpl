@@ -556,7 +556,7 @@ function resolveAndWrite(emProf, dev, emRef) {
     if (tids.indexOf(tid) === -1) {
       tids.push(tid);
       p.tids = tids.slice(Math.max(0, tids.length - MAX_TIDS));
-      p.purchase_count = (p.purchase_count || 0) + 1;
+      p.purchase_count = count(p.purchase_count) + 1;
       if (!p.first_purchase_id) {
         p.first_purchase_id = tid;
         p.first_purchase_ts = now;
@@ -601,8 +601,9 @@ function emDoc(p) {
 }
 
 function absorbPurchases(t, s, add) {
-  const tc = t.purchase_count || 0;
-  const sc = s.purchase_count || 0;
+  const tc = count(t.purchase_count);
+  const sc = count(s.purchase_count);
+  if (s.first_purchase_ts) s.first_purchase_ts = count(s.first_purchase_ts);
   t.purchase_count = add ? tc + sc : Math.max(tc, sc);
   if (s.first_purchase_id && (!t.first_purchase_id || (s.first_purchase_ts || 0) < (t.first_purchase_ts || 0))) {
     t.first_purchase_id = s.first_purchase_id;
@@ -614,6 +615,11 @@ function absorbPurchases(t, s, add) {
     if (tids.indexOf(x) === -1) tids.push(x);
   });
   if (tids.length) t.tids = tids.slice(Math.max(0, tids.length - MAX_TIDS));
+}
+
+function count(v) {
+  const n = makeNumber(v);
+  return getType(n) === 'number' && n === n && n > 0 ? n : 0;
 }
 
 function startOf(p) {
@@ -745,10 +751,19 @@ function first(v) {
   return getType(v) === 'array' ? v[0] : v;
 }
 
+function normalizeEmail(v) {
+  const s = v.trim().toLowerCase();
+  const at = s.lastIndexOf('@');
+  if (at < 1) return s;
+  const domain = s.substring(at + 1);
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return s;
+  return s.substring(0, at).split('.').join('') + '@' + domain;
+}
+
 function hashEmail(v) {
   if (getType(v) !== 'string' || v === '') return undefined;
   const s = v.trim().toLowerCase();
-  if (s.indexOf('@') > -1) return sha256Sync(s, { outputEncoding: 'hex' });
+  if (s.indexOf('@') > -1) return sha256Sync(normalizeEmail(s), { outputEncoding: 'hex' });
   if (isHex64(s)) return s;
   return base64ToHex(v.trim());
 }

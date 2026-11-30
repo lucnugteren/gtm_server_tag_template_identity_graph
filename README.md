@@ -97,7 +97,27 @@ Trigger 2: {{Lookup - first_purchase_id}}  equals  {{Event Data - transaction_id
 
 **New customer first click.** For a new customer the email document may not exist yet when your tag reads it, so read the first channel from the profile instead: a second lookup on collection `ln_profiles`, document ID `{{Cookie - __ln_uid}}`, document path `first_channel`. Add `{{Lookup - first_channel}} equals google_ads` (or `meta`, and so on) to both triggers. The one case this misses is a new customer whose first click was on another device and who buys on a device we have not linked yet.
 
-**Historical customers.** Without them, everyone who bought before you installed this tag counts as new. Import one document per past customer into `ln_ids`, with document ID `em_<sha256 hex of the lowercase email>` and the fields `purchase_count: 1` and `first_purchase_id: "imported"`. The first time such a customer buys again, the tag adds the import to their profile. Only import customers who gave consent for this.
+**Historical customers.** Without them, everyone who bought before you installed this tag counts as new. Import one document per past customer into `ln_ids`, before you go live.
+
+CSV format, comma separated, one row per customer:
+
+```
+document_id,purchase_count,first_purchase_id
+em_3f2a9c...,2,imported
+```
+
+| Column | Rule |
+|---|---|
+| `document_id` | `em_` followed by the SHA-256 hash (hex, lowercase) of the normalized email |
+| `purchase_count` | Number of orders, a whole number of 1 or more |
+| `first_purchase_id` | `imported` (any value that is never a real transaction ID) |
+| `first_purchase_ts` | Optional: first order date in milliseconds |
+
+Normalize every email exactly like the tag (and Google) does before hashing: trim, lowercase, and for `gmail.com` and `googlemail.com` remove the dots before the @. So `Jane.Doe@Gmail.com` becomes `janedoe@gmail.com`. If the normalization differs, nothing matches. Never upload plain emails: they don't match, and you don't want them in your store.
+
+In Stape: Data Store > `ln_ids` > three dots > **Import CSV**, comma as delimiter, and under **Select a column for document names** pick `document_id`. Do not name that column `key`: Stape then generates random document IDs and keeps your value as a field, so the tag never finds it (verified 2026-11-30). For Firestore, write the same documents (ID `em_<hash>`, fields `purchase_count` and `first_purchase_id`) to the `ln_ids` collection.
+
+The first time an imported customer comes back and leaves their email, the tag adds the import to their profile. Only import customers you have a legal basis for.
 
 ## Requirements
 
@@ -131,7 +151,7 @@ If you already set a `__ln_uid` cookie from your web container (for example with
 | Consent check | | Auto (reads `analytics_storage` from `x-ga-gcs` or `consent_settings`), a custom value, or no check. |
 | Without a consent signal | | Treat as denied or as granted. |
 | Purchase event name | `purchase` | Events with this name and a `transaction_id` are counted as purchases. |
-| Email | Event data | Plain email or a SHA-256 hash (hex or base64url). Empty reads `user_data.sha256_email_address`, `user_data.email_address`, `user_data.email` or `email`. If your email arrives somewhere else, fill in your own variable, for example a User Data variable. |
+| Email | Event data | Plain email (normalized like Google, then hashed) or a SHA-256 hash (hex or base64url). Empty reads `user_data.sha256_email_address`, `user_data.email_address`, `user_data.email` or `email`. If your email arrives somewhere else, fill in your own variable, for example a User Data variable. |
 | Paid channels | | The channels that count as paid. With nothing ticked, every channel except Other paid counts. Use the same selection in Attribution Weight. |
 | Use the Stape User ID | On | Turn off behind a proxy. |
 | Stape User ID window | `30` minutes | How recent a Stape User ID match must be. |
