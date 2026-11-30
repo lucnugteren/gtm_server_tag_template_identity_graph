@@ -284,6 +284,15 @@ ___TEMPLATE_PARAMETERS___
     ]
   },
   {
+    "type": "TEXT",
+    "name": "purchaseEvent",
+    "displayName": "Purchase event name",
+    "simpleValueType": true,
+    "defaultValue": "purchase",
+    "help": "Events with this name and a transaction_id are counted as purchases (deduplicated on transaction_id).",
+    "alwaysInSummary": true
+  },
+  {
     "type": "CHECKBOX",
     "name": "useSuid",
     "checkboxText": "Use the Stape User ID",
@@ -366,6 +375,8 @@ const ALL_PAID = ['google_ads', 'meta', 'tiktok', 'microsoft', 'linkedin', 'pint
 const CHECKED = ALL_PAID.filter((ch) => data['paid_' + ch] === true);
 const PAID = CHECKED.length ? CHECKED : ALL_PAID.filter((ch) => ch !== 'other_paid');
 const MAX_GA = 5;
+const MAX_TIDS = 20;
+const PURCHASE_EVENT = data.purchaseEvent || 'purchase';
 const debug = data.debug === true;
 
 const ev = getAllEventData();
@@ -384,6 +395,7 @@ const ids = {
 };
 const sid = ev.ga_session_id ? makeString(ev.ga_session_id) : '';
 const touch = detectTouchpoint();
+const tid = ev.event_name === PURCHASE_EVENT && ev.transaction_id ? makeString(ev.transaction_id) : '';
 
 if (canSkip()) {
   log('fast path');
@@ -400,14 +412,14 @@ Promise.all([ids.em ? getDoc(IDS, 'em_' + ids.em) : null, ids.uid ? getProfile(i
       emProf =
         cookieProf && (emRef.pid === ids.uid || emRef.pid === cookieProf.pid) ? cookieProf : getProfile(emRef.pid);
     }
-    return Promise.all([emProf, cookieProf ? { prof: cookieProf, via: 'cookie' } : findByDeviceIds()]);
+    return Promise.all([emProf, cookieProf ? { prof: cookieProf, via: 'cookie' } : findByDeviceIds(), emRef]);
   })
   .then((r) => {
     if (r[0] === ERR || r[1] === ERR) {
       log('store error, nothing written');
       return null;
     }
-    return resolveAndWrite(r[0], r[1]);
+    return resolveAndWrite(r[0], r[1], r[2]);
   })
   .then(() => data.gtmOnSuccess())
   .catch((e) => {
@@ -416,6 +428,7 @@ Promise.all([ids.em ? getDoc(IDS, 'em_' + ids.em) : null, ids.uid ? getProfile(i
   });
 
 function canSkip() {
+  if (tid) return false;
   if (!ids.uid || ids.em || !sid) return false;
   if (templateDataStorage.getItemCopy('s_' + ids.uid) !== sid) return false;
   if (touch.paid && templateDataStorage.getItemCopy('p_' + ids.uid + '_' + touch.channel) !== sid) return false;
@@ -452,7 +465,7 @@ function bySuid() {
   });
 }
 
-function resolveAndWrite(emProf, dev) {
+function resolveAndWrite(emProf, dev, emRef) {
   const devProf = dev ? dev.prof : null;
   const writes = [];
   const idWrites = [];
@@ -500,7 +513,8 @@ function resolveAndWrite(emProf, dev) {
   const deviceIds = rewriteCookie;
   p.ids = p.ids || {};
   if (ids.em && !p.em) p.em = ids.em;
-  if (ids.em && p.em === ids.em && (!emProf || emProf.pid !== p.pid)) idWrites.push('em_' + ids.em);
+  if (ids.em && p.em === ids.em && (!emProf || emProf.pid !== p.pid || tid)) idWrites.push('em_' + ids.em);
+  if (emRef && getType(emRef) === 'object' && p.em === ids.em) absorbPurchases(p, emRef, false);
 
   const sessionStart = sid ? p.last_sid !== sid : touch.ssFlag;
   if (sessionStart) {
@@ -537,10 +551,24 @@ function resolveAndWrite(emProf, dev) {
     }
   }
 
+  if (tid) {
+    const tids = listOf(p.tids);
+    if (tids.indexOf(tid) === -1) {
+      tids.push(tid);
+      p.tids = tids.slice(Math.max(0, tids.length - MAX_TIDS));
+      p.purchase_count = (p.purchase_count || 0) + 1;
+      if (!p.first_purchase_id) {
+        p.first_purchase_id = tid;
+        p.first_purchase_ts = now;
+        p.first_click_channel = p.first_channel || 'direct';
+      }
+    }
+  }
+
   if (dirty || JSON.stringify(p) !== before) writes.push(putDoc(PROFILES, p.pid, p));
   idWrites
     .filter((k, i) => idWrites.indexOf(k) === i)
-    .forEach((key) => writes.push(putDoc(IDS, key, { pid: p.pid, ts: now })));
+    .forEach((key) => writes.push(putDoc(IDS, key, key.indexOf('em_') === 0 ? emDoc(p) : { pid: p.pid, ts: now })));
 
   if (rewriteCookie) {
     setCookie(
@@ -562,6 +590,32 @@ function resolveAndWrite(emProf, dev) {
   return Promise.all(writes);
 }
 
+function emDoc(p) {
+  const d = { pid: p.pid, ts: now, purchase_count: p.purchase_count || 0 };
+  if (p.first_purchase_id) {
+    d.first_purchase_id = p.first_purchase_id;
+    d.first_purchase_ts = p.first_purchase_ts || 0;
+    d.first_click_channel = p.first_click_channel || 'direct';
+  }
+  return d;
+}
+
+function absorbPurchases(t, s, add) {
+  const tc = t.purchase_count || 0;
+  const sc = s.purchase_count || 0;
+  t.purchase_count = add ? tc + sc : Math.max(tc, sc);
+  if (s.first_purchase_id && (!t.first_purchase_id || (s.first_purchase_ts || 0) < (t.first_purchase_ts || 0))) {
+    t.first_purchase_id = s.first_purchase_id;
+    t.first_purchase_ts = s.first_purchase_ts || 0;
+    t.first_click_channel = s.first_click_channel || 'direct';
+  }
+  const tids = listOf(t.tids);
+  listOf(s.tids).forEach((x) => {
+    if (tids.indexOf(x) === -1) tids.push(x);
+  });
+  if (tids.length) t.tids = tids.slice(Math.max(0, tids.length - MAX_TIDS));
+}
+
 function startOf(p) {
   return p.first_ts || p.created || now;
 }
@@ -570,6 +624,7 @@ function mergeInto(w, l) {
   w.em = w.em || l.em;
   w.session_count = (w.session_count || 0) + (l.session_count || 0);
   w.created = Math.min(w.created || now, l.created || now);
+  absorbPurchases(w, l, true);
   if ((l.last_session || 0) > (w.last_session || 0)) {
     w.last_session = l.last_session;
     if (l.last_sid) w.last_sid = l.last_sid;
@@ -1205,6 +1260,14 @@ scenarios:
 - name: A new session reads the profile from the store
   code: |-
     mock('getAllEventData', () => ({ 'x-ga-gcs': 'G111', client_id: '1.2', ga_session_id: '778', page_location: 'https://shop.com/?gclid=abc' }));
+    mock('getCookieValues', () => ['4f1c2b3a-0000-4000-8000-000000000001']);
+    require('templateDataStorage').setItemCopy('s_4f1c2b3a-0000-4000-8000-000000000001', '777');
+    mock('sendHttpRequest', () => Promise.create((resolve) => resolve({ statusCode: 404, body: '' })));
+    runCode(mockData);
+    assertApi('sendHttpRequest').wasCalled();
+- name: A purchase never takes the fast path
+  code: |-
+    mock('getAllEventData', () => ({ 'x-ga-gcs': 'G111', client_id: '1.2', ga_session_id: '777', event_name: 'purchase', transaction_id: 'T1', page_location: 'https://shop.com/thanks' }));
     mock('getCookieValues', () => ['4f1c2b3a-0000-4000-8000-000000000001']);
     require('templateDataStorage').setItemCopy('s_4f1c2b3a-0000-4000-8000-000000000001', '777');
     mock('sendHttpRequest', () => Promise.create((resolve) => resolve({ statusCode: 404, body: '' })));

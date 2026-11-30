@@ -71,6 +71,34 @@ Sessions are counted on the GA4 `ga_session_id`, so every channel is counted onc
 
 Direct sessions are stored, but they never become the first channel and they never count as a paid touchpoint.
 
+## New vs. returning and first click flags
+
+Every event named `purchase` (configurable) with a `transaction_id` is counted once per transaction ID. The profile and the email document (`ln_ids/em_<sha256 hex of the email>`) then hold:
+
+| Field | Meaning |
+|---|---|
+| `purchase_count` | Number of purchases across all merged devices |
+| `first_purchase_id` | Transaction ID of the first purchase |
+| `first_purchase_ts` | Time of the first purchase |
+| `first_click_channel` | The first channel of this customer at the moment of the first purchase |
+
+Read them with the Stape Store Lookup variable (or the built-in Firestore Lookup variable), on the email document rather than the cookie. At the moment of purchase the email is always there, and on a new device the cookie still points to the new, empty device profile.
+
+- Collection: `ln_ids`
+- Document ID: `em_{{your SHA-256 email variable, hex}}`
+- Document path: `first_purchase_id` (or `first_click_channel`, `purchase_count`)
+
+**New customer.** This tag writes the purchase at the same moment your conversion tags read it, and server GTM has no tag sequencing. So never test `purchase_count`, test the first purchase ID instead. A customer is new when `first_purchase_id` is empty or equals the `transaction_id` of this purchase. Both are true whether the lookup runs before or after the write. In GTM that is one tag with two triggers:
+
+```
+Trigger 1: {{Lookup - first_purchase_id}}  equals  undefined
+Trigger 2: {{Lookup - first_purchase_id}}  equals  {{Event Data - transaction_id}}
+```
+
+**New customer first click.** For a new customer the email document may not exist yet when your tag reads it, so read the first channel from the profile instead: a second lookup on collection `ln_profiles`, document ID `{{Cookie - __ln_uid}}`, document path `first_channel`. Add `{{Lookup - first_channel}} equals google_ads` (or `meta`, and so on) to both triggers. The one case this misses is a new customer whose first click was on another device and who buys on a device we have not linked yet.
+
+**Historical customers.** Without them, everyone who bought before you installed this tag counts as new. Import one document per past customer into `ln_ids`, with document ID `em_<sha256 hex of the lowercase email>` and the fields `purchase_count: 1` and `first_purchase_id: "imported"`. The first time such a customer buys again, the tag adds the import to their profile. Only import customers who gave consent for this.
+
 ## Requirements
 
 - A server GTM container with the GA4 client.
@@ -102,6 +130,7 @@ If you already set a `__ln_uid` cookie from your web container (for example with
 | Identifiers collection | `ln_ids` | |
 | Consent check | | Auto (reads `analytics_storage` from `x-ga-gcs` or `consent_settings`), a custom value, or no check. |
 | Without a consent signal | | Treat as denied or as granted. |
+| Purchase event name | `purchase` | Events with this name and a `transaction_id` are counted as purchases. |
 | Email | Event data | Plain email or a SHA-256 hash (hex or base64url). Empty reads `user_data.sha256_email_address`, `user_data.email_address`, `user_data.email` or `email`. If your email arrives somewhere else, fill in your own variable, for example a User Data variable. |
 | Paid channels | | The channels that count as paid. With nothing ticked, every channel except Other paid counts. Use the same selection in Attribution Weight. |
 | Use the Stape User ID | On | Turn off behind a proxy. |
