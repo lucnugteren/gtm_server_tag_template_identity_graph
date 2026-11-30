@@ -1,5 +1,7 @@
 homepage: 'https://lucnugteren.com/'
 documentation: 'https://github.com/lucnugteren/gtm_server_tag_template_identity_graph'
 versions:
+  - sha: 3b3bc7231e913350ae6192e4d792ec8c46e2a2d0
+    changeNotes: Counts purchases (purchase_count, first_purchase_id, first_click_channel) for new vs. returning and first click flags. Fixes base64url email hashes containing - or _.
   - sha: 6143be200d2d24f16ffc555f16e446f213b7eaed
     changeNotes: Initial release.
