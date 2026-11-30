@@ -1,0 +1,5 @@
+homepage: 'https://lucnugteren.com/'
+documentation: 'https://github.com/lucnugteren/gtm_server_tag_template_identity_graph'
+versions:
+  - sha: 6143be200d2d24f16ffc555f16e446f213b7eaed
+    changeNotes: Initial release.
